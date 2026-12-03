@@ -911,6 +911,17 @@ describe("appendTextSegment", () => {
 });
 
 describe("appendToolCallSegment", () => {
+  it.each([
+    ["prepare_note", "Prepare note draft"],
+    ["save_note", "Save note"],
+    ["prepare_edit", "Prepare edit"],
+    ["apply_edit", "Submit page edit"],
+  ])("shows a readable Folio activity for %s", (tool, label) => {
+    expect(appendToolCallSegment([], `mcp__folio-cmvvvjikidz6q06iwbeijubcc__${tool}`)).toEqual([
+      { kind: "steps", steps: [{ label: `Folio · ${label}`, count: 1 }] },
+    ]);
+  });
+
   it("starts a new steps segment when there are none", () => {
     expect(appendToolCallSegment([], "SLACK_FIND_CHANNELS")).toEqual([
       { kind: "steps", steps: [{ label: "Slack find channels", count: 1 }] },

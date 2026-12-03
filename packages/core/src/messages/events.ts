@@ -514,8 +514,16 @@ export function withToolHistory(
   );
 }
 
+const folioToolLabels = new Map([
+  ["prepare_note", "Prepare note draft"],
+  ["apply_edit", "Submit page edit"],
+]);
+
 export function appendToolStep(steps: readonly ToolStep[], toolName: string): ToolStep[] {
-  const label = humanizeToolName(toolName);
+  const folioTool = /^mcp__folio-[a-z0-9]+__(.+)$/.exec(toolName)?.[1];
+  const label = folioTool
+    ? `Folio · ${folioToolLabels.get(folioTool) ?? humanizeToolName(folioTool)}`
+    : humanizeToolName(toolName);
   const last = steps.at(-1);
   if (last && last.label === label) {
     return [...steps.slice(0, -1), { ...last, count: last.count + 1 }];
