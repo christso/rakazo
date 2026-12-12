@@ -323,9 +323,7 @@ it("shows a failed account read", async () => {
   account.get.mockRejectedValue(new Error("offline"));
   await act(async () => root.render(settings({ scope: "account" })));
   await vi.waitFor(() => expect(host.querySelector('[role="alert"]')).not.toBeNull());
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain(
-    "Could not load computer settings",
-  );
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("offline");
 });
 
 it("hides the account form when no provider supports accounts", async () => {

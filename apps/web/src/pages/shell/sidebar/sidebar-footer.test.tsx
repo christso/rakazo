@@ -463,14 +463,14 @@ it("switches to another signed-in account or adds one from the account picker", 
     (button) => button.textContent === "Switch accounts",
   )!;
   await act(async () => menuButton.click());
-  const dialog = document.querySelector('[role="dialog"]')!;
+  const dialog = document.querySelector('[data-slot="dialog-content"]')!;
   const switchButton = [...dialog.querySelectorAll("button")].find((button) =>
     button.textContent?.includes(other.email),
   )!;
   await act(async () => switchButton.click());
   expect(onSwitchAccount).toHaveBeenCalledWith(other.userId);
   await act(async () => menuButton.click());
-  const addButton = [...document.querySelectorAll('[role="dialog"] button')].find(
+  const addButton = [...document.querySelectorAll('[data-slot="dialog-content"] button')].find(
     (button) => button.textContent === "Add account",
   ) as HTMLButtonElement;
   await act(async () => addButton.click());
