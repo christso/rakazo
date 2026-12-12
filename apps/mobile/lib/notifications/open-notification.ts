@@ -7,16 +7,19 @@ import { useEffect } from "react";
 import { Alert } from "react-native";
 import { currentApiBase } from "../api/api";
 import { selectNotificationAccount } from "../auth/account-sessions";
+import { currentSessionGeneration } from "../api/session";
 import { closeSettingsSheet } from "../settings/settings-sheet";
 import type { NotificationRoute } from "./notification-open";
 import {
   notificationResponseRoute,
   notificationTargetLink,
+  notifyNotificationThreadOpened,
   threadRouteId,
 } from "./notification-open";
 
 const openedResponses = new Set<string>();
 let openAttempt = 0;
+const retryGeneration = new Map<string, number>();
 
 type NotificationNavigation = Pick<
   ReturnType<typeof useNavigationContainerRef>,
@@ -45,6 +48,7 @@ function openNotificationThread(navigation: NotificationNavigation, target: Noti
       dangerouslySingular: threadRouteId,
       ...(!stack ? { withAnchor: true } : {}),
     });
+    notifyNotificationThreadOpened(target);
     return;
   }
 
@@ -63,11 +67,12 @@ function openNotificationThread(navigation: NotificationNavigation, target: Noti
     }),
     target: stack.key,
   });
+  notifyNotificationThreadOpened(target);
 }
 
 /** Expo's request identifier is the scheduled request. These pushes use the
  * thread id for that value, so a later delivery of the same thread shares it.
- * The payload delivery id is the occurrence. */
+ * Legacy pushes without a delivery id can still be distinguished by their Expo delivery date. */
 function occurrenceKey(response: Notifications.NotificationResponse): string | null {
   const identifier = response.notification.request.identifier;
   if (!identifier) return null;
@@ -77,13 +82,15 @@ function occurrenceKey(response: Notifications.NotificationResponse): string | n
       ? (data as Record<string, unknown>).deliveryId
       : undefined;
   const occurrence = typeof deliveryId === "string" ? deliveryId.trim() : "";
-  return occurrence ? `${identifier}\0${occurrence}` : identifier;
+  if (occurrence) return JSON.stringify([identifier, "deliveryId", occurrence]);
+  const { date } = response.notification;
+  if (Number.isFinite(date) && date > 0) return JSON.stringify([identifier, "date", date]);
+  return JSON.stringify([identifier]);
 }
 
-function clearNotificationResponseIfCurrent(response: Notifications.NotificationResponse): void {
+function clearNotificationResponseIfCurrent(key: string): void {
   const last = Notifications.getLastNotificationResponse();
-  const key = occurrenceKey(response);
-  if (last && key && key === occurrenceKey(last)) Notifications.clearLastNotificationResponse();
+  if (last && key === occurrenceKey(last)) Notifications.clearLastNotificationResponse();
 }
 
 /** The notification's login is not on this device; signing in to it opens the notification. */
@@ -110,6 +117,14 @@ export async function openNotificationResponse(
   if (!response) return false;
   const key = occurrenceKey(response);
   if (!key || openedResponses.has(key)) return false;
+  const currentGeneration = currentSessionGeneration();
+  const prior = retryGeneration.get(key);
+  if (prior !== undefined && currentGeneration !== prior) {
+    clearNotificationResponseIfCurrent(key);
+    retryGeneration.delete(key);
+    openedResponses.add(key);
+    return false;
+  }
   const target = notificationResponseRoute(response, Notifications.DEFAULT_ACTION_IDENTIFIER);
   if (!target) return false;
   // Claim before the session read so a cold-start hook and the tap listener
@@ -117,6 +132,7 @@ export async function openNotificationResponse(
   openedResponses.add(key);
   const attempt = ++openAttempt;
   try {
+    retryGeneration.set(key, currentGeneration);
     const account = await selectNotificationAccount(
       target.params.userId,
       target.params.apiBase,
@@ -130,14 +146,15 @@ export async function openNotificationResponse(
       // Expo keeps this tap as the last response. Leaving it there would open
       // the thread on a later cold start, after sign-in, with no new tap.
       // A newer delivery can become last while this session read is in flight.
-      clearNotificationResponseIfCurrent(response);
+      clearNotificationResponseIfCurrent(key);
       openedResponses.delete(key);
       if (account === "signed-out") promptNotificationSignIn(notificationTargetLink(target));
       return false;
     }
     if (target.params.apiBase) target.params.apiBase = currentApiBase();
     openNotificationThread(navigation, target);
-    clearNotificationResponseIfCurrent(response);
+    clearNotificationResponseIfCurrent(key);
+    retryGeneration.delete(key);
     return true;
   } catch {
     openedResponses.delete(key);

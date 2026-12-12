@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   rules: [] as { id: string }[],
   selectedSpace: "space-selected",
   canManageComputers: false,
+  computerSize: null as { savedSize: string | null } | null,
 }));
 type SwitchProps = {
   accessibilityLabel?: string;
@@ -47,6 +48,7 @@ vi.mock("../platform/app-foreground", () => ({ useAppForeground: () => true }));
 vi.mock("../appearance/appearance", () => ({ mobileTokens: () => ({}) }));
 vi.mock("../native/native", () => ({
   native: {},
+  useMobileTokens: () => ({}),
   useResolvedAppearance: () => "light",
   useThemedStyles: (factory: () => unknown) => factory(),
 }));
@@ -71,6 +73,10 @@ vi.mock("expo-router", () => ({
 }));
 vi.mock("react-native", () => ({
   Alert: { alert: state.alert },
+  Platform: {
+    OS: "ios",
+    select: <T,>(values: { ios?: T; default?: T }) => values.ios ?? values.default,
+  },
   ScrollView: element("div"),
   View: element("div"),
   StyleSheet: { create: <T,>(styles: T) => styles },
@@ -111,6 +117,7 @@ vi.mock("../../components/native/native-action-button", () => ({
     createElement("button", { type: "button", onClick: onPress }, label),
 }));
 vi.mock("../../components/native/native-switch", () => ({ NativeSwitch: toggle }));
+vi.mock("../../components/settings/space-policy-group", () => ({ SpacePolicyGroup: () => null }));
 vi.mock("../../components/settings/settings-group", () => ({
   SettingsGroup: element("section"),
   SettingsRow: ({
@@ -132,6 +139,7 @@ vi.mock("../../components/settings/settings-group", () => ({
       onPress ? createElement("button", { type: "button", onClick: onPress }, title) : title,
       trailing,
     ),
+  useStackedSettings: () => false,
 }));
 
 const spaceContext = {
@@ -161,6 +169,7 @@ beforeEach(async () => {
   state.overrides = [];
   state.focusCount = 0;
   state.rules = [];
+  state.computerSize = null;
   state.selectedSpace = "space-selected";
   state.canManageComputers = false;
   state.push.mockReset();
@@ -190,6 +199,19 @@ beforeEach(async () => {
       if (proc === "autoReview/get")
         return { mode: "never", enabled: false, skipApprovals: true, checkerAvailable: false };
       if (proc === "approvalRules/list") return state.rules;
+      if (proc === "cloudComputers/size/get")
+        return (
+          state.computerSize && {
+            ...state.computerSize,
+            size: state.computerSize.savedSize,
+            available: ["standard", "large"],
+            canManage: true,
+          }
+        );
+      if (proc === "cloudComputers/size/set") {
+        state.computerSize = { savedSize: input!.size as string | null };
+        return { ok: true };
+      }
       throw new Error(`Unexpected RPC: ${proc}`);
     });
   container = document.createElement("div");
@@ -264,6 +286,38 @@ it("follows the account until a setting is customized, then opens the same scree
     spaceContext,
   );
   expect(control("Customize Models")?.checked).toBe(false);
+});
+
+it("sizes the Space's computers like the account's until a size is chosen for it", async () => {
+  state.computerSize = { savedSize: null };
+  queryClient.clear();
+  await render();
+  expect(container.querySelector('[data-row^="Computer size"]')?.getAttribute("data-row")).toBe(
+    "Computer size: Same as yours",
+  );
+
+  const choice = (title: string) =>
+    [...container.querySelectorAll<HTMLButtonElement>("[data-menu]")].find((option) =>
+      option.textContent?.startsWith(title),
+    )!;
+  await press(choice("Large"));
+  await act(flush);
+  expect(state.rpc).toHaveBeenCalledWith(
+    "cloudComputers/size/set",
+    { scope: "space", size: "large" },
+    spaceContext,
+  );
+  expect(container.querySelector('[data-row^="Computer size"]')?.getAttribute("data-row")).toBe(
+    "Computer size: Large (uses 2× hours)",
+  );
+
+  await press(choice("Same as yours"));
+  await act(flush);
+  expect(state.rpc).toHaveBeenCalledWith(
+    "cloudComputers/size/set",
+    { scope: "space", size: null },
+    spaceContext,
+  );
 });
 
 it("shows the Space's approval mode and rules right here once approvals are customized", async () => {

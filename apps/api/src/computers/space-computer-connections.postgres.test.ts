@@ -120,7 +120,12 @@ describePostgres("Space computer connections (PostgreSQL)", () => {
       secrets: new EncryptedSecretStore("test-only-encryption-key"),
       jobs: { enqueue: vi.fn(), enqueueIn: vi.fn(), cancel: vi.fn(), cancelIn: vi.fn() },
       sandbox: { describe: () => ({ id: "test" }) } as ComputerProviderConfigDeps["sandbox"],
-      env: { sandboxProvider: "test", adminEmails: [], computerSettingsEnabled: true },
+      env: {
+        sandboxProvider: "test",
+        adminEmails: [],
+        computerSettingsEnabled: true,
+        webOrigin: "http://localhost:5173",
+      },
       resolveHostname: async () => [{ address: "93.184.216.34", family: 4 }],
       verifyConnection: vi.fn(async () => undefined),
     };

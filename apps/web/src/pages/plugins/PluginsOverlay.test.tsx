@@ -18,6 +18,7 @@ const api = vi.hoisted(() => ({
   capabilities: { list: vi.fn(), catalogSearch: vi.fn(), sourcePresets: vi.fn() },
   mcp: { servers: { list: vi.fn() }, assignments: { list: vi.fn() } },
   marketplace: { catalog: vi.fn() },
+  me: vi.fn(),
 }));
 
 vi.mock("../../lib/query/rpc", () => ({
@@ -26,20 +27,15 @@ vi.mock("../../lib/query/rpc", () => ({
   createSpaceRpc: () => api,
   selectedSpaceId: () => null,
 }));
-vi.mock("../../lib/integrations/mcp-connect", () => ({ connectMcpOauth: vi.fn() }));
+vi.mock("../../lib/integrations/mcp-connect", () => ({
+  connectMcpOauth: vi.fn(),
+  mcpOAuthRedirectUri: () => "https://app.example.test/mcp/oauth/callback",
+}));
 vi.mock("../../components/integrations/space-availability", () => ({
   AvailabilityControl: () => null,
   AvailabilityLabel: () => null,
   reachesOtherSpaces: () => false,
   useOwnSpaces: () => [],
-}));
-vi.mock("@lingui/react/macro", () => ({
-  Plural: () => null,
-  Trans: ({ children }: { children: ReactNode }) => children,
-  useLingui: () => ({
-    t: (parts: TemplateStringsArray, ...values: unknown[]) =>
-      parts.reduce((text, part, i) => text + (i ? String(values[i - 1]) : "") + part, ""),
-  }),
 }));
 vi.mock("@rakazo/ui-web", async () => {
   const { createElement } = await import("react");
@@ -56,18 +52,24 @@ vi.mock("@rakazo/ui-web", async () => {
       "DropdownMenu",
       "DropdownMenuContent",
       "DropdownMenuSeparator",
-      "DropdownMenuTrigger",
       "Field",
       "FieldDescription",
       "FieldLabel",
+      "FormActions",
       "OptionSelect",
       "SectionHeading",
       "Spinner",
     ].map((name) => [name, container]),
+    ["useCopyText", () => [false, () => {}]],
     [
       "DropdownMenuItem",
       ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) =>
         createElement("div", { role: "menuitem", onClick }, children),
+    ],
+    [
+      "DropdownMenuTrigger",
+      ({ children, render }: { children?: ReactNode; render?: ReactElement }) =>
+        render ? cloneElement(render, undefined, children) : createElement("div", null, children),
     ],
     [
       "DialogClose",
@@ -439,18 +441,16 @@ it("keeps Close outside the wrapping action group so narrow screens still reach 
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <PluginsOverlay onClose={() => {}} onOpenTemplates={() => {}} />
+        <PluginsOverlay onClose={() => {}} />
       </QueryClientProvider>,
     ),
   );
   await vi.waitFor(() => expect(searchBox().disabled).toBe(false));
   const close = host.querySelector('button[aria-label="Close integrations"]');
   expect(close).not.toBeNull();
-  const templates = Array.from(host.querySelectorAll("button")).find((button) =>
-    button.textContent?.includes("Templates"),
-  )!;
-  expect(templates.parentElement!.contains(close!)).toBe(false);
-  expect(close!.compareDocumentPosition(templates) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const addCustom = host.querySelector('button[aria-label="Add custom"]')!;
+  expect(addCustom.parentElement!.contains(close!)).toBe(false);
+  expect(close!.compareDocumentPosition(addCustom) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it("leaves no empty action row above a form that has no header actions", async () => {

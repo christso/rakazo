@@ -25,7 +25,11 @@ export function computerProviderDescriptor(id: string) {
   return descriptor;
 }
 
-export function computerProviderDescriptors(perAccount = false): ComputerProviderDescriptor[] {
+/** `signIn` says which providers the deployment registered an app with, so accounts sign in. */
+export function computerProviderDescriptors(
+  perAccount = false,
+  signIn: (id: string) => boolean = () => false,
+): ComputerProviderDescriptor[] {
   return computerProviderRegistry
     .filter((entry) => !perAccount || entry.capabilities.perAccount)
     .map(({ id, displayName, fields, capabilities, spendingApprovalMessage }) => ({
@@ -33,7 +37,10 @@ export function computerProviderDescriptors(perAccount = false): ComputerProvide
       displayName,
       ...(spendingApprovalMessage ? { spendingApprovalMessage } : {}),
       fields,
-      capabilities,
+      capabilities: {
+        ...capabilities,
+        signIn: perAccount && capabilities.perAccount && signIn(id),
+      },
     }));
 }
 
@@ -50,6 +57,7 @@ function settingsProvider(
     spaceOnly,
     spendingApprovalMessage,
     fields,
+    signIn,
     validate,
     verifyConnection,
     verifyEndpoint,
@@ -66,11 +74,20 @@ function settingsProvider(
     ...(spendingApprovalMessage ? { spendingApprovalMessage } : {}),
     capabilities: {
       perAccount,
+      signIn: false,
       ...(hibernate ? { hibernate } : {}),
       ...(requiresSpendingApproval ? { requiresSpendingApproval } : {}),
       ...(spaceOnly ? { spaceOnly } : {}),
     },
     fields: publicFields,
+    ...(signIn ? { signIn } : {}),
+    signedInOptions(accessToken) {
+      // Cleared rather than left out, so the deployment's own keys never reach these computers.
+      const cleared = Object.fromEntries(
+        [...options.values()].map((option) => [option, undefined]),
+      );
+      return { ...cleared, accessToken };
+    },
     verify(values) {
       validate?.(values);
       for (const key of Object.keys(values)) {
@@ -99,7 +116,7 @@ function settingsProvider(
         } else if (value) providerSettings[field.key] = value;
       }
       if (Object.keys(providerSettings).length) verified.providerSettings = providerSettings;
-      return verified as SandboxProviderOptions;
+      return { ...verified, publicUrlsOnly: true } as SandboxProviderOptions;
     },
     ...(verifyConnection ? { verifyConnection } : {}),
     ...(verifyEndpoint ? { verifyEndpoint } : {}),

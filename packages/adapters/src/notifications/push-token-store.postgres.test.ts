@@ -88,7 +88,7 @@ suite("database push registrations", () => {
     expect((await worker.list(user("a")))[0]?.presentation).toBeUndefined();
   });
 
-  it("retains every account when the same device registers concurrently", async () => {
+  it("keeps one owner when accounts register the same device concurrently", async () => {
     await Promise.all([
       api.save(user("a"), token("shared"), session("a")),
       worker.save(user("b"), token("shared"), session("b")),
@@ -99,7 +99,7 @@ suite("database push registrations", () => {
       worker.list(user("b")),
       api.list(user("c")),
     ]);
-    expect(registrations.flat()).toHaveLength(3);
+    expect(registrations.flat()).toHaveLength(1);
   });
 
   it("keeps newer registrations when an old receipt or logout arrives", async () => {
@@ -132,14 +132,14 @@ suite("database push registrations", () => {
     );
   });
 
-  it("retargets only the replaced session while another account keeps the shared device", async () => {
+  it("moves device ownership and ignores revocations from its former account", async () => {
     await api.save(user("a"), token("shared"), session("a"));
     await worker.endSession(user("a"), session("a"), session("a2"));
     await api.endSession(user("a"), session("a"));
     expect((await worker.list(user("a")))[0]?.sessionId).toBe(session("a2"));
     await worker.save(user("b"), token("shared"), session("b"));
     await api.endSession(user("a"), session("a2"), session("a"));
-    expect((await api.list(user("a")))[0]?.sessionId).toBe(session("a"));
+    expect(await api.list(user("a"))).toEqual([]);
     expect((await worker.list(user("b")))[0]?.token).toBe(token("shared"));
   });
 
@@ -165,7 +165,7 @@ suite("database push registrations", () => {
     expect((await worker.list(user("b")))[0]?.token).toBe(token("racing"));
   });
 
-  it("aggregates the device badge across live accounts and ignores other devices", async () => {
+  it("counts unread chats for the device owner and ignores the previous account", async () => {
     const organizations: string[] = [];
     try {
       await runAsSystem("seed unread device badge fixtures", async () => {
@@ -219,9 +219,9 @@ suite("database push registrations", () => {
       await api.save(user("a"), token("shared"), session("a"));
       await api.save(user("b"), token("shared"), session("b"));
       await api.save(user("c"), token("other-device"), session("c"));
-      expect(await worker.deviceForToken(token("shared"))).toEqual({ badge: 2, accounts: 2 });
-      await api.endSession(user("b"), session("b"));
       expect(await worker.deviceForToken(token("shared"))).toEqual({ badge: 1, accounts: 1 });
+      await api.endSession(user("b"), session("b"));
+      expect(await worker.deviceForToken(token("shared"))).toEqual({ badge: 0, accounts: 0 });
     } finally {
       await runAsSystem("remove unread device badge fixtures", () =>
         a.prisma.organization.deleteMany({ where: { id: { in: organizations } } }),
@@ -286,23 +286,25 @@ suite("database push registrations", () => {
     ]);
   });
 
-  it("keeps both saved accounts when an old API transfers a legacy token", async ({ skip }) => {
+  it("transfers ownership when an old API moves a legacy token", async ({ skip }) => {
     if (!legacyAvailable) skip();
-    await api.save(user("a"), token("shared"), session("a"));
     await api.save(user("b"), token("shared"), session("b"));
+    const replacement = await runAsSystem("seal the new owner's fixture token", () =>
+      a.prisma.pushRegistration.findUniqueOrThrow({
+        where: { userId_sessionId: { userId: user("b"), sessionId: session("b") } },
+      }),
+    );
+    await api.save(user("a"), token("shared"), session("a"));
     await runAsSystem("seed legacy shared token", () => projectLegacy("a", "a"));
     await runAsSystem("transfer the legacy token", () =>
       a.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`DELETE FROM "push_tokens" WHERE "userId" = ${user("a")}`;
-        const row = await tx.pushRegistration.findUniqueOrThrow({
-          where: { userId_sessionId: { userId: user("b"), sessionId: session("b") } },
-        });
         await tx.$executeRaw`
         INSERT INTO "push_tokens" ("userId", "sessionId", "ciphertext", "tokenDigest", "presentation", "updatedAt")
-          VALUES (${row.userId}, ${row.sessionId}, ${row.ciphertext}, ${row.tokenDigest}, ${row.presentation}, ${row.updatedAt})`;
+          VALUES (${replacement.userId}, ${replacement.sessionId}, ${replacement.ciphertext}, ${replacement.tokenDigest}, ${replacement.presentation}, ${replacement.updatedAt})`;
       }),
     );
-    expect((await worker.list(user("a")))[0]?.token).toBe(token("shared"));
+    expect(await worker.list(user("a"))).toEqual([]);
     expect((await worker.list(user("b")))[0]?.token).toBe(token("shared"));
   });
 
@@ -359,7 +361,7 @@ suite("database push registrations", () => {
     expect(await api.list(user("a"))).toEqual([]);
   });
 
-  it("removes a legacy device on unregistration while retaining simultaneous account registrations", async () => {
+  it("removes the legacy registration when the device changes accounts", async () => {
     const migration = (name: string) =>
       readFileSync(
         new URL(`../../../db/prisma/migrations/${name}/migration.sql`, import.meta.url),
@@ -387,7 +389,8 @@ suite("database push registrations", () => {
     };
     try {
       // The database as the previous release left it, partway through the deploy.
-      await owner.pool.query(`
+      if (!legacyAvailable)
+        await owner.pool.query(`
         CREATE TABLE "push_tokens" (
           "userId" TEXT NOT NULL PRIMARY KEY REFERENCES "user"("id") ON DELETE CASCADE,
           "ciphertext" TEXT NOT NULL,
@@ -406,9 +409,9 @@ suite("database push registrations", () => {
       expect(await api.list(user("a"))).toHaveLength(1);
 
       await worker.save(user("b"), token("shared"), session("b"));
-      expect(await api.list(user("a"))).toHaveLength(1);
+      expect(await api.list(user("a"))).toHaveLength(0);
       expect(await api.list(user("b"))).toHaveLength(1);
-      expect(await legacy()).toEqual([user("a")]);
+      expect(await legacy()).toEqual([]);
 
       await api.remove(user("a"), credentialDigest(token("shared")));
       expect(await legacy()).toEqual([]);
@@ -418,7 +421,8 @@ suite("database push registrations", () => {
       await api.remove(user("b"), credentialDigest(token("shared")));
       expect(await legacy()).toEqual([]);
     } finally {
-      await owner.pool.query(`
+      if (!legacyAvailable)
+        await owner.pool.query(`
         DROP TRIGGER IF EXISTS push_registrations_unmirror ON "push_registrations";
         DROP FUNCTION IF EXISTS push_registrations_unmirror();
         DROP TABLE IF EXISTS "push_tokens";

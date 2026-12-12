@@ -125,7 +125,13 @@ export function ComputerProviderSettings({
         onProviderChange?.(next.provider === "default" ? next.defaultProvider : next.provider);
     },
   });
-  const pending = save.pending;
+  const signIn = useSave({
+    save: (provider: string, client) => client.computerProvider.account.signIn.begin({ provider }),
+    onSaved: ({ url }) => window.location.assign(url),
+    failed: t`Could not start signing in`,
+    closesScreen: true,
+  });
+  const pending = save.pending || signIn.pending;
   useEffect(() => onBusyChange?.(pending), [onBusyChange, pending]);
 
   useEffect(() => {
@@ -154,6 +160,8 @@ export function ComputerProviderSettings({
   const descriptor = settings.providers.find((provider) => provider.id === draft.provider);
   const requiresApproval =
     scope === "space" && descriptor?.capabilities.requiresSpendingApproval === true;
+  const signsIn = scope === "account" && descriptor?.capabilities.signIn;
+  const signedIn = draft.provider === settings.provider ? settings.signedIn : null;
   if (settings.providers.length === 0) return null;
   const destinationChanged = descriptor?.fields.some(
     (field) => field.kind === "url" && draft.values[field.key] !== settings.values[field.key],
@@ -165,7 +173,7 @@ export function ComputerProviderSettings({
         data-testid="computer-provider-settings"
         onSubmit={(event) => {
           event.preventDefault();
-          if (remoteChanged || (requiresApproval && !approveSpending)) return;
+          if (signsIn || remoteChanged || (requiresApproval && !approveSpending)) return;
           save.run(requiresApproval ? { ...draft, approveSpending: true } : draft);
         }}
       >
@@ -199,41 +207,42 @@ export function ComputerProviderSettings({
               ]}
             />
           </Field>
-          {descriptor?.fields.map((field) => {
-            const saved =
-              draft.provider === settings.provider &&
-              settings.savedSecrets[field.key] &&
-              !destinationChanged;
-            const change = (value: string) =>
-              set({ values: { ...draft.values, [field.key]: value } });
-            return field.kind === "select" ? (
-              <Field key={field.key}>
-                <FieldLabel htmlFor={`${selectId}-${field.key}`}>{fieldLabel(field)}</FieldLabel>
-                <OptionSelect
-                  id={`${selectId}-${field.key}`}
-                  value={draft.values[field.key] || (field.required ? null : "")}
-                  onValueChange={change}
-                  required={field.required}
-                  className="w-fit"
-                  options={[
-                    ...(field.required ? [] : [{ value: "", label: t`Default` }]),
-                    ...(field.options ?? []),
-                  ]}
+          {!signsIn &&
+            descriptor?.fields.map((field) => {
+              const saved =
+                draft.provider === settings.provider &&
+                settings.savedSecrets[field.key] &&
+                !destinationChanged;
+              const change = (value: string) =>
+                set({ values: { ...draft.values, [field.key]: value } });
+              return field.kind === "select" ? (
+                <Field key={field.key}>
+                  <FieldLabel htmlFor={`${selectId}-${field.key}`}>{fieldLabel(field)}</FieldLabel>
+                  <OptionSelect
+                    id={`${selectId}-${field.key}`}
+                    value={draft.values[field.key] || (field.required ? null : "")}
+                    onValueChange={change}
+                    required={field.required}
+                    className="w-fit"
+                    options={[
+                      ...(field.required ? [] : [{ value: "", label: t`Default` }]),
+                      ...(field.options ?? []),
+                    ]}
+                  />
+                </Field>
+              ) : (
+                <TextField
+                  key={field.key}
+                  label={fieldLabel(field)}
+                  value={draft.values[field.key] ?? ""}
+                  onChange={change}
+                  required={field.required && !saved}
+                  secret={field.kind === "secret"}
+                  type={field.kind === "url" ? "url" : "text"}
+                  placeholder={saved ? t`Saved` : undefined}
                 />
-              </Field>
-            ) : (
-              <TextField
-                key={field.key}
-                label={fieldLabel(field)}
-                value={draft.values[field.key] ?? ""}
-                onChange={change}
-                required={field.required && !saved}
-                secret={field.kind === "secret"}
-                type={field.kind === "url" ? "url" : "text"}
-                placeholder={saved ? t`Saved` : undefined}
-              />
-            );
-          })}
+              );
+            })}
           {scope === "space" && descriptor?.capabilities.hibernate ? (
             <Field>
               <FieldLabel htmlFor={idlePolicyId}>
@@ -314,13 +323,40 @@ export function ComputerProviderSettings({
           </p>
         ) : null}
         <div className="flex items-center gap-3">
-          <Button
-            type="submit"
-            size="sm"
-            disabled={pending || remoteChanged || (requiresApproval && !approveSpending)}
-          >
-            <Trans>Save</Trans>
-          </Button>
+          {signsIn && descriptor ? (
+            signedIn === "active" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="destructive-secondary"
+                disabled={pending}
+                onClick={() => save.run({ provider: "default", values: {} })}
+              >
+                <Trans>Disconnect</Trans>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                disabled={pending}
+                onClick={() => signIn.run(descriptor.id)}
+              >
+                {signedIn === "expired" ? (
+                  <Trans>Sign in to {descriptor.displayName} again</Trans>
+                ) : (
+                  <Trans>Sign in to {descriptor.displayName}</Trans>
+                )}
+              </Button>
+            )
+          ) : (
+            <Button
+              type="submit"
+              size="sm"
+              disabled={pending || remoteChanged || (requiresApproval && !approveSpending)}
+            >
+              <Trans>Save</Trans>
+            </Button>
+          )}
           {saved ? <SuccessPop label={t`Saved`} /> : null}
         </div>
       </form>

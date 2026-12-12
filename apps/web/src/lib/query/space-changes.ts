@@ -1,6 +1,6 @@
-import type { RpcPath, SpaceChangeKind } from "@rakazo/contracts";
+import type { OnboardingChecklist, RpcPath, SpaceChangeKind } from "@rakazo/contracts";
 import { CAPABILITY_READ_PATHS } from "@rakazo/contracts";
-import { refreshQueriesAfterSignal } from "@rakazo/core";
+import { refreshQueriesAfterInFlight, refreshQueriesAfterSignal } from "@rakazo/core";
 import type { QueryFilters } from "@tanstack/react-query";
 import { queryClient } from "./query";
 
@@ -12,53 +12,140 @@ type ProcedureSegments<Path extends string> = Path extends `${infer Head}/${infe
 type Procedure = ProcedureSegments<RpcPath>;
 
 const READS: Record<ReadChangeKind, readonly Procedure[]> = {
+  browserRouting: [["bots", "browserEgress"]],
   deploymentModel: [],
+  botTemplates: [
+    ["bots", "templates"],
+    ["bots", "templateSharing"],
+    ["bots", "templateShares"],
+  ],
   capabilities: [],
   integrations: [
     ["connections", "catalog"],
     ["connections", "list"],
     ["connections", "tools"],
   ],
+  memory: [
+    ["memory", "providerConfig"],
+    ["memory", "list"],
+    ["memory", "budget"],
+    ["memory", "suggestions"],
+  ],
   preferences: [
+    ["apiKeys", "list"],
+    ["mcpClients", "list"],
     ["approvalRules", "list"],
     ["approvalRules", "effective"],
     ["autoReview", "get"],
     ["spaceSettings", "overrides"],
+    ["models", "credentials"],
+    ["models", "forRole"],
+    ["models", "list"],
+    ["voice", "catalog"],
+    ["voice", "credentials"],
+    ["voice", "status"],
+    ["voice", "voices"],
+    ["voice", "models"],
   ],
   runs: [
     ["runs", "list"],
     ["routines", "history"],
     ["usage", "breakdown"],
+    ["mail", "threads"],
   ],
-  routines: [["routines", "list"]],
+  routines: [
+    ["routines", "list"],
+    ["calendar", "range"],
+  ],
   computerProvider: [["computerProvider", "space", "get"]],
   nativeCalendar: [],
-  meetingCalendar: [["meetingCalendar", "upcoming"]],
+  deviceWork: [],
+  meetingCalendar: [
+    ["meetingCalendar", "upcoming"],
+    ["calendar", "range"],
+  ],
   meetings: [
     ["meetings", "list"],
     ["meetings", "transcript"],
+    ["calendar", "range"],
   ],
   artifacts: [["artifacts", "listSpace"]],
+  messagePins: [["threads", "pins"]],
+  board: [
+    ["tickets", "list"],
+    ["tickets", "comments"],
+  ],
+  vault: [["vault", "list"]],
   pages: [
     ["pages", "get"],
     ["pages", "list"],
+    ["pins", "list"],
     ["pageReviews", "get"],
     ["pageReviews", "list"],
     ["pageReviews", "grants"],
     ["pageReviews", "comments"],
     ["pageReviews", "draft"],
   ],
+  pins: [
+    ["pins", "list"],
+    ["collections", "list"],
+    ["collections", "get"],
+  ],
+  collections: [
+    ["collections", "list"],
+    ["collections", "get"],
+    ["calendar", "range"],
+  ],
+  mail: [
+    ["mail", "mailboxes"],
+    ["mail", "threads"],
+    ["mail", "thread"],
+  ],
 };
 
 export const isReadChangeKind = (kind: string): kind is ReadChangeKind =>
   Object.hasOwn(READS, kind);
 
+export const preferencesChanges = new EventTarget();
+
+export function isOnboardingChecklistIncomplete(data: unknown): boolean {
+  if (!data || typeof data !== "object" || !("eligible" in data) || !("steps" in data)) {
+    return true;
+  }
+  const checklist = data as Pick<OnboardingChecklist, "eligible" | "steps">;
+  return checklist.eligible && checklist.steps.some((step) => !step.completed);
+}
+
+const ONBOARDING_CHECKLIST_CHANGE_KINDS = new Set<ReadChangeKind>([
+  "integrations",
+  "capabilities",
+  "runs",
+  "routines",
+]);
+
+/** Refreshes the onboarding checklist without aborting an in-flight read. */
+export async function refreshOnboardingChecklist(client = queryClient): Promise<void> {
+  const filters: QueryFilters = {
+    predicate: (query) => {
+      const [path] = query.queryKey;
+      return (
+        Array.isArray(path) &&
+        path.slice(-2).join(".") === "onboarding.checklist" &&
+        isOnboardingChecklistIncomplete(query.state.data)
+      );
+    },
+  };
+  await refreshQueriesAfterInFlight(client, filters);
+}
+
 /** Reads again what the server says may have changed; only screens showing it refetch. */
-export function spaceChanged(kind: ReadChangeKind, client = queryClient): Promise<void> {
+export async function spaceChanged(kind: ReadChangeKind, client = queryClient): Promise<void> {
   const procedures = READS[kind];
   const filters: QueryFilters = {
-    predicate: ({ queryKey: [path] }) => {
+    predicate: ({ queryKey: [path, , segment] }) => {
       if (!Array.isArray(path)) return false;
+      // The credential provider reads, kept under their own key in the space's.
+      if (kind === "vault" && segment === "credential-providers") return true;
       if (kind === "deploymentModel") return path[2] === "me" || path[2] === "models";
       if (
         kind === "preferences" &&
@@ -71,10 +158,23 @@ export function spaceChanged(kind: ReadChangeKind, client = queryClient): Promis
           (procedure) => path.slice(-procedure.split("/").length).join("/") === procedure,
         );
       }
+      if (kind === "collections" && (path[2] === "collections" || path[2] === "calendar")) {
+        return true;
+      }
+      if (kind === "mail" && path[2] === "mail") {
+        return true;
+      }
       return procedures.some(
         (procedure) => path.slice(-procedure.length).join(".") === procedure.join("."),
       );
     },
   };
-  return refreshQueriesAfterSignal(client, filters);
+  const checklistRefresh = ONBOARDING_CHECKLIST_CHANGE_KINDS.has(kind)
+    ? refreshOnboardingChecklist(client)
+    : undefined;
+  // Every open chat reads the Space's limits, so a capabilities change lets a read in flight finish.
+  if (kind === "capabilities") await refreshQueriesAfterInFlight(client, filters);
+  else await refreshQueriesAfterSignal(client, filters);
+  await checklistRefresh;
+  if (kind === "preferences") preferencesChanges.dispatchEvent(new Event("change"));
 }

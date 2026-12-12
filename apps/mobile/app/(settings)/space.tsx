@@ -4,20 +4,21 @@ import type { SpaceSetting } from "@rakazo/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useCallback, useMemo, useState } from "react";
-import { Alert, ScrollView, StyleSheet, Text } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { Alert, StyleSheet, Text } from "react-native";
+import { ComputerSizeRow, computerSizeRead } from "../../components/computers/computer-size-row";
 import { NativeSwitch } from "../../components/native/native-switch";
 import {
   ApprovalModeRow,
   ApprovalRulesRow,
 } from "../../components/settings/approval-settings-rows";
 import { SettingsGroup, SettingsRow } from "../../components/settings/settings-group";
+import { SettingsScreen } from "../../components/settings/settings-screen";
+import { SpacePolicyGroup } from "../../components/settings/space-policy-group";
 import { LoadFailure } from "../../components/ui/load-failure";
 import { errorText } from "../../lib/api/user-error";
 import { mobileTokens } from "../../lib/appearance/appearance";
-import { useSideInsets } from "../../lib/layout/side-insets";
 import { announceToScreenReader } from "../../lib/native/announce";
-import { native, useThemedStyles } from "../../lib/native/native";
+import { useThemedStyles } from "../../lib/native/native";
 import { queryClient, rpcQuery, useSave } from "../../lib/query/query";
 import { useScreenQuery } from "../../lib/query/screen-query";
 import { settingsTarget } from "../../lib/query/settings-target";
@@ -33,7 +34,6 @@ export default function SpaceSettings() {
   const target = useMemo(() => settingsTarget(spaceId), [spaceId]);
   const router = useRouter();
   const { t } = useLingui();
-  const sideInsets = useSideInsets();
   const styles = useThemedStyles(createStyles);
   const isSpace = target.scope === "space";
   const space = isSpace ? target.spaceId : undefined;
@@ -43,6 +43,11 @@ export default function SpaceSettings() {
   const computers = useScreenQuery(rpcQuery("computerProvider/space/get", undefined, space), {
     enabled: isSpace,
   });
+  const computerSizeQuery = useQuery(
+    { ...computerSizeRead(target), enabled: isSpace },
+    queryClient,
+  );
+  const computerSize = computerSizeQuery.data;
   const loadError = overridesQuery.error
     ? errorText(overridesQuery.error, t`Something went wrong. Try again.`)
     : null;
@@ -69,10 +74,13 @@ export default function SpaceSettings() {
   const approvals = useApprovalSettings(target, overrides?.includes("confirmations") ?? false);
 
   const { refetch } = overridesQuery;
+  const { refetch: refetchComputerSize } = computerSizeQuery;
   useFocusEffect(
     useCallback(() => {
-      if (isSpace) void refetch();
-    }, [isSpace, refetch]),
+      if (!isSpace) return;
+      void refetch();
+      void refetchComputerSize();
+    }, [isSpace, refetch, refetchComputerSize]),
   );
 
   if (!isSpace) return null;
@@ -128,61 +136,67 @@ export default function SpaceSettings() {
   const shownError = error ?? (overrides ? loadError : null);
 
   return (
-    <SafeAreaView edges={["bottom"]} style={styles.screen}>
-      <ScrollView
-        style={sideInsets}
-        contentContainerStyle={styles.content}
-        contentInsetAdjustmentBehavior="automatic"
+    <SettingsScreen contentContainerStyle={styles.content}>
+      {failure && !overrides ? (
+        <LoadFailure
+          message={failure}
+          onRetry={() => {
+            if (change.error) change.reset();
+            void queryClient.resetQueries({ queryKey: overridesRead.queryKey });
+          }}
+        />
+      ) : shownError ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {shownError}
+        </Text>
+      ) : null}
+      <SettingsGroup
+        accessibilityLabel={t`Settings for this Space`}
+        label={t`Settings for this Space`}
       >
-        {failure && !overrides ? (
-          <LoadFailure
-            message={failure}
-            onRetry={() => {
-              if (change.error) change.reset();
-              void queryClient.resetQueries({ queryKey: overridesRead.queryKey });
-            }}
+        {row("models", t`Models`)}
+        {row("voice", t`Voice`)}
+        {row("confirmations", t`Approvals`)}
+        {row("credentials", t`Vault`)}
+        {computerSize ? (
+          <ComputerSizeRow target={target} setting={computerSize} />
+        ) : computerSizeQuery.error ? (
+          <SettingsRow
+            accessibilityRole="button"
+            title={t`Computer size`}
+            value={t`Retry`}
+            detail={errorText(computerSizeQuery.error, t`Could not load`)}
+            onPress={() => void refetchComputerSize()}
           />
-        ) : shownError ? (
-          <Text accessibilityRole="alert" style={styles.error}>
-            {shownError}
-          </Text>
         ) : null}
-        <SettingsGroup
-          accessibilityLabel={t`Settings for this Space`}
-          label={t`Settings for this Space`}
-        >
-          {row("models", t`Models`)}
-          {row("voice", t`Voice`)}
-          {row("confirmations", t`Approvals`)}
-          {row("credentials", t`Vault`)}
-        </SettingsGroup>
-        {overrides?.includes("confirmations") ? (
-          <SettingsGroup>
-            <ApprovalModeRow key="approvals" approvals={approvals} disabled={pending} />
-            {approvals.ruleCount ? (
-              <ApprovalRulesRow
-                key="approval-rules"
-                count={approvals.ruleCount}
-                disabled={pending}
-                onPress={() => open("confirmations")}
-              />
-            ) : null}
-          </SettingsGroup>
-        ) : null}
-        {computers.data?.providers.length ? (
-          <SettingsGroup>
-            <SettingsRow
-              title={t`Computers`}
-              accessibilityRole="button"
-              chevron="right"
-              onPress={() =>
-                router.push({ pathname: "/computer-provider", params: { spaceId: space } })
-              }
+      </SettingsGroup>
+      {overrides?.includes("confirmations") ? (
+        <SettingsGroup>
+          <ApprovalModeRow key="approvals" approvals={approvals} disabled={pending} />
+          {approvals.ruleCount ? (
+            <ApprovalRulesRow
+              key="approval-rules"
+              count={approvals.ruleCount}
+              disabled={pending}
+              onPress={() => open("confirmations")}
             />
-          </SettingsGroup>
-        ) : null}
-      </ScrollView>
-    </SafeAreaView>
+          ) : null}
+        </SettingsGroup>
+      ) : null}
+      {computers.data?.providers.length ? (
+        <SettingsGroup>
+          <SettingsRow
+            title={t`Computers`}
+            accessibilityRole="button"
+            chevron="right"
+            onPress={() =>
+              router.push({ pathname: "/computer-provider", params: { spaceId: space } })
+            }
+          />
+        </SettingsGroup>
+      ) : null}
+      {space ? <SpacePolicyGroup spaceId={space} target={target} /> : null}
+    </SettingsScreen>
   );
 }
 
@@ -197,7 +211,6 @@ const SETTING_SCREENS = {
 function createStyles() {
   const tokens = mobileTokens();
   return StyleSheet.create({
-    screen: { flex: 1, backgroundColor: native.groupedPage },
     content: { width: "100%", padding: 20, gap: 24, paddingBottom: 40 },
     error: { color: tokens.destructive, fontSize: 14 },
   });

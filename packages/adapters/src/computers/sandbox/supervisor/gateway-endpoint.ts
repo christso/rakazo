@@ -9,10 +9,9 @@ import {
   isNonPublicAddress,
   isPrivateNetworkAddress,
 } from "@rakazo/contracts";
-import { deadlineSignal } from "@rakazo/core";
+import { deadlineSignal, withAbort } from "@rakazo/core";
 import type { ResolveHostname } from "../../../network/network-address.js";
 import { egressRefused } from "../../../network/network-address.js";
-import { withAbort } from "../../../web/web-ssrf.js";
 
 function privateOrigins() {
   return (process.env.COMPUTER_RUNTIME_PRIVATE_ORIGINS ?? "")

@@ -44,6 +44,8 @@ export interface ScreenProxyTarget {
   tlsCertificateSha256?: string;
   /** Original approved hostname for SNI and HTTP Host; the dial address stays numeric. */
   tlsServerName?: string;
+  /** The `wss:` tunnel the proxy reaches the screen through; `headers` then authenticate it. */
+  tunnel?: string;
 }
 
 export function isScreenProxyTarget(value: unknown): value is ScreenProxyTarget {
@@ -63,11 +65,28 @@ export function isScreenProxyTarget(value: unknown): value is ScreenProxyTarget 
       (target.protocol === "https:" && isTlsCertificateSha256(target.tlsCertificateSha256))) &&
     (target.tlsServerName === undefined ||
       (target.tlsCertificateSha256 !== undefined && isTlsServerName(target.tlsServerName))) &&
+    (target.tunnel === undefined ||
+      (target.tlsCertificateSha256 === undefined && isScreenTunnel(target.tunnel))) &&
     typeof target.path === "string" &&
     target.path.startsWith("/") &&
     !/[\r\n]/.test(target.path) &&
     typeof target.interactive === "boolean"
   );
+}
+
+/** A provider's tunnel is encrypted; only one on this machine may be plain. */
+function isScreenTunnel(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  try {
+    const tunnel = new URL(value);
+    return (
+      tunnel.protocol === "wss:" ||
+      (tunnel.protocol === "ws:" &&
+        isLocalhostOrLoopbackIp(tunnel.hostname.replace(/^\[|\]$/g, "")))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** Authentication headers are trusted only after the capability has been decrypted. */
@@ -96,6 +115,7 @@ export function sealScreenCapability(
   scope: ScreenCapabilityScope,
   now = Date.now(),
   headers?: Record<string, string>,
+  tunnel?: string,
   tlsCertificateSha256?: string,
   tlsServerName?: string,
 ) {
@@ -107,6 +127,7 @@ export function sealScreenCapability(
     now + SCREEN_PROXY_TTL_MS,
     headers,
     false,
+    tunnel,
     tlsCertificateSha256,
     tlsServerName,
   );
@@ -120,10 +141,13 @@ function seal(
   expiresAt: number,
   headers: Record<string, string> | undefined,
   repeatable: boolean,
+  tunnel?: string,
   tlsCertificateSha256?: string,
   tlsServerName?: string,
 ) {
   if (!isScreenProxyHeaders(headers)) throw new Error("Invalid screen authentication headers");
+  if (tunnel !== undefined && (tlsCertificateSha256 !== undefined || !isScreenTunnel(tunnel)))
+    throw new Error("Invalid screen tunnel");
   const target = new URL(url);
   if (target.protocol !== "https:" && target.protocol !== "http:")
     throw new Error("Invalid screen protocol");
@@ -140,7 +164,14 @@ function seal(
   const policy = target.searchParams.get("view_only") === "false" ? "control" : "view";
   const key = createHash("sha256").update(secret).digest();
   const aad = `${policy}:${expiresAt}`;
-  const plaintext = JSON.stringify({ url, scope, headers, tlsCertificateSha256, tlsServerName });
+  const plaintext = JSON.stringify({
+    url,
+    scope,
+    headers,
+    tunnel,
+    tlsCertificateSha256,
+    tlsServerName,
+  });
   // A repeatable seal derives its nonce from what it seals, so equal inputs give the same
   // link on every server and different inputs never share a nonce.
   const iv = repeatable
@@ -187,10 +218,11 @@ export function issueScreenCapability(
   scope: ScreenCapabilityScope,
   now = Date.now(),
   headers?: Record<string, string>,
+  tunnel?: string,
   tlsCertificateSha256?: string,
   tlsServerName?: string,
 ) {
-  if (isLoopbackScreenTarget(url))
+  if (isLoopbackScreenTarget(url) && !tunnel)
     return sealScreenCapability(
       url,
       secret,
@@ -198,6 +230,7 @@ export function issueScreenCapability(
       scope,
       now,
       headers,
+      undefined,
       tlsCertificateSha256,
       tlsServerName,
     );
@@ -212,6 +245,7 @@ export function issueScreenCapability(
     expiresAt,
     headers,
     true,
+    tunnel,
     tlsCertificateSha256,
     tlsServerName,
   );
@@ -224,6 +258,7 @@ export function addScreenProxyCapability(
   scope: ScreenCapabilityScope,
   now = Date.now(),
   headers?: Record<string, string>,
+  tunnel?: string,
   tlsCertificateSha256?: string,
   tlsServerName?: string,
 ) {
@@ -238,6 +273,7 @@ export function addScreenProxyCapability(
     scope,
     now,
     headers,
+    tunnel,
     tlsCertificateSha256,
     tlsServerName,
   );
@@ -263,6 +299,11 @@ export function openScreenCapability(
     if (!plaintext) return null;
     const payload = JSON.parse(plaintext.toString("utf8"));
     if (!isScreenProxyHeaders(payload.headers)) return null;
+    if (
+      payload.tunnel !== undefined &&
+      (payload.tlsCertificateSha256 !== undefined || !isScreenTunnel(payload.tunnel))
+    )
+      return null;
     const scope = payload.scope as ScreenCapabilityScope;
     if (
       !scope ||
@@ -288,7 +329,7 @@ export function openScreenCapability(
     const port = Number(target.port || (target.protocol === "https:" ? 443 : 80));
     if (
       target.protocol === "http:" &&
-      (!isAllowedTargetName(target.hostname) || port < 1024 || port > 65535)
+      ((!payload.tunnel && !isAllowedTargetName(target.hostname)) || port < 1024 || port > 65535)
     )
       return null;
     const interactive = match[1] === "control";
@@ -309,6 +350,7 @@ export function openScreenCapability(
         ...(payload.tlsCertificateSha256
           ? { tlsCertificateSha256: payload.tlsCertificateSha256 }
           : {}),
+        ...(payload.tunnel ? { tunnel: payload.tunnel } : {}),
       },
     };
   } catch {

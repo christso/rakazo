@@ -18,7 +18,7 @@ vi.mock("expo-router/react-navigation", () => ({
 vi.mock("../auth/account-sessions", () => ({
   selectNotificationAccount: vi.fn(),
 }));
-vi.mock("../api/session", () => ({ loadSessionToken: vi.fn() }));
+vi.mock("../api/session", () => ({ loadSessionToken: vi.fn(), currentSessionGeneration: () => 1 }));
 vi.mock("../api/api", () => ({ currentApiBase: () => "https://api.example.test" }));
 vi.mock("../i18n/i18n", () => ({ t: (text: string) => text }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));

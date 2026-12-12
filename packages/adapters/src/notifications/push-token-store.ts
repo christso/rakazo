@@ -302,6 +302,10 @@ export class PrismaPushTokenStore implements PushTokenStore {
             tokenDigest,
             presentation: presentation ?? null,
           };
+          // A phone's current login owns its token. Keep other devices on either account.
+          await tx.pushRegistration.deleteMany({
+            where: { tokenDigest, NOT: { userId, sessionId } },
+          });
           await tx.pushRegistration.upsert({
             where: { userId_sessionId: { userId, sessionId } },
             create: { userId, sessionId, ...data },

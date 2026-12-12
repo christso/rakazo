@@ -78,6 +78,7 @@ async function proxy(pin: string, runtimePath = "/embed.html", serverName?: stri
       },
       undefined,
       { authorization: "Bearer synthetic-runtime-token" },
+      undefined,
       pin,
       serverName,
     ),

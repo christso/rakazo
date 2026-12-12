@@ -37,6 +37,7 @@ describe("sealed screen capabilities", () => {
         scope,
         100,
         undefined,
+        undefined,
         "A".repeat(43),
         "runtime.example.test",
       ),
@@ -60,6 +61,7 @@ describe("sealed screen capabilities", () => {
         scope,
         100,
         undefined,
+        undefined,
         pin,
         serverName,
       ),
@@ -75,6 +77,7 @@ describe("sealed screen capabilities", () => {
         scope,
         100,
         { authorization: "Bearer synthetic-runtime-token" },
+        undefined,
         pin,
       ),
     );
@@ -92,7 +95,16 @@ describe("sealed screen capabilities", () => {
       ["http://127.0.0.1:6100/embed.html", "A".repeat(43)],
     ]) {
       expect(() =>
-        sealScreenCapability(url!, "secret", "https://app.example", scope, 100, undefined, pin),
+        sealScreenCapability(
+          url!,
+          "secret",
+          "https://app.example",
+          scope,
+          100,
+          undefined,
+          undefined,
+          pin,
+        ),
       ).toThrow("certificate");
     }
   });
@@ -149,6 +161,32 @@ describe("sealed screen capabilities", () => {
     expect(openScreenCapability(priorPath, "fake-secret", 101)?.target.headers).toEqual({
       cookie: "fixture",
     });
+  });
+
+  it("seals the tunnel a screen is reached through, and refuses a plain one off this machine", () => {
+    const seal = (tunnel: string) =>
+      issueScreenCapability(
+        "http://screen.invalid:6100/vnc.html",
+        "secret",
+        "https://app.example",
+        scope,
+        100,
+        { authorization: "Bearer fake-tunnel-token" },
+        tunnel,
+      );
+    const tunnel = "wss://tunnel.example/port-forward/6100";
+    const opened = openScreenCapability(new URL(seal(tunnel)).pathname, "secret", 101);
+    expect(opened?.target).toMatchObject({ hostname: "screen.invalid", port: 6100, tunnel });
+    // The same screen without its tunnel names a host the proxy must never try to reach.
+    const untunneled = issueScreenCapability(
+      "http://screen.invalid:6100/vnc.html",
+      "secret",
+      "https://app.example",
+      scope,
+      100,
+    );
+    expect(openScreenCapability(new URL(untunneled).pathname, "secret", 101)).toBeNull();
+    expect(() => seal("ws://tunnel.example/port-forward/6100")).toThrow("Invalid screen tunnel");
   });
 
   it.each<Record<string, string>>([
@@ -259,6 +297,7 @@ describe("sealed screen capabilities", () => {
         scope,
         100,
         { authorization: "Bearer synthetic-gateway-token" },
+        undefined,
         "A".repeat(43),
       ),
     );
@@ -292,6 +331,7 @@ describe("sealed screen capabilities", () => {
         scope,
         100,
         { authorization: "Bearer synthetic-gateway-token" },
+        undefined,
         "A".repeat(43),
       ),
     );

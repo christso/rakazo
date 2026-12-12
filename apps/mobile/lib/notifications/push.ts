@@ -23,8 +23,11 @@ async function notificationsAllowed() {
   return existing.granted || (await Notifications.requestPermissionsAsync()).granted;
 }
 
+let pushRegistration: Promise<void> = Promise.resolve();
+
 export async function registerPushToken() {
   const apiBase = currentApiBase();
+  const generation = currentSessionGeneration();
   // Revocation retries also run when permission is denied; they need no new push token.
   await bestEffort("retry pending sign-outs", retryPendingSessionRevocations(apiBase));
   if (!(await notificationsAllowed())) return;
@@ -33,87 +36,78 @@ export async function registerPushToken() {
     if (!projectId) return;
     const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
     if (!token) return;
-    const accounts = await loadSavedAccounts(apiBase);
-    const pending = await pendingSessionTokens(apiBase);
-    const generation = currentSessionGeneration();
-    const selectedToken = apiBase === currentApiBase() ? await loadSessionToken() : "";
-    if (generation !== currentSessionGeneration() || apiBase !== currentApiBase()) return;
-    const activeToken = pending.has(selectedToken) ? "" : selectedToken;
-    const liveTokens = new Set(accounts.map((account) => account.token));
-    if (activeToken) liveTokens.add(activeToken);
-    const senderModule =
-      Platform.OS === "android"
-        ? requireOptionalNativeModule<{
-            supportsSenderAvatars?: boolean;
-            supportsAccountScopedSenderNotifications?: boolean;
-          }>("RakazoNotifications")
-        : null;
-    const supportsSender =
-      senderModule?.supportsSenderAvatars &&
-      (liveTokens.size <= 1 || senderModule.supportsAccountScopedSenderNotifications);
-    const stillSignedIn = async (sessionToken: string) => {
-      const saved = await loadSavedAccounts(apiBase);
-      const owned =
-        saved.some((account) => account.token === sessionToken) ||
-        (apiBase === currentApiBase() && (await loadSessionToken()) === sessionToken);
-      return owned && !(await pendingSessionTokens(apiBase)).has(sessionToken);
-    };
-    const register = async (sessionToken: string, userId?: string) => {
-      const requestContext = {
-        apiBase,
-        headers: {
-          authorization: `Bearer ${sessionToken}`,
-          ...(userId ? { "x-rakazo-user-id": userId } : {}),
-        },
-      };
-      if (!(await stillSignedIn(sessionToken))) return;
-      let nativeSession = false;
-      if (sessionToken === activeToken) {
-        nativeSession = await resumeLiveNotifications(
-          apiBase,
-          sessionToken,
-          selectedSpaceId() ?? "",
-        );
-        if (!(await stillSignedIn(sessionToken))) return;
-      }
-      try {
-        await rpc(
-          "notifications/registerPush",
-          {
-            token,
-            ...(Platform.OS === "android" && nativeSession && supportsSender
-              ? { presentation: "android_sender" as const }
-              : {}),
-          },
-          { requestContext },
-        );
-      } finally {
-        // A register response can arrive after sign-out's unregister. Remove only
-        // this login's late association, retaining its queued session revocation.
-        if (!(await stillSignedIn(sessionToken)))
-          await bestEffort(
-            "unregister late push association",
-            rpc("notifications/unregisterPush", undefined, { requestContext }),
-          );
-      }
-    };
-    const registering = accounts.map((account) =>
-      bestEffort("register saved account for push", register(account.token, account.userId)),
-    );
-    if (activeToken && !accounts.some((account) => account.token === activeToken)) {
-      registering.push(bestEffort("register active account for push", register(activeToken)));
-    }
-    await Promise.all(registering);
-    if (generation === currentSessionGeneration() && apiBase === currentApiBase())
-      await registerCallPushToken({ expoToken: token });
+    // Serialize server writes without blocking on the OS permission prompt.
+    pushRegistration = pushRegistration
+      .catch(() => undefined)
+      .then(() => registerActivePushToken(apiBase, generation, token));
+    await pushRegistration;
   } catch {
     // Expo Go without an EAS project id and Android builds without a Firebase config
     // cannot mint an Expo push token.
   }
 }
 
-export async function unregisterPushToken() {
-  await rpc("notifications/unregisterPush").catch(() => undefined);
+async function registerActivePushToken(apiBase: string, generation: number, token: string) {
+  if (generation !== currentSessionGeneration() || apiBase !== currentApiBase()) return;
+  const accounts = await loadSavedAccounts(apiBase);
+  const pending = await pendingSessionTokens(apiBase);
+  const selectedToken = apiBase === currentApiBase() ? await loadSessionToken() : "";
+  if (generation !== currentSessionGeneration() || apiBase !== currentApiBase()) return;
+  if (!selectedToken || pending.has(selectedToken)) return;
+  const stillSignedIn = async (sessionToken: string) => {
+    const saved = await loadSavedAccounts(apiBase);
+    const owned =
+      saved.some((account) => account.token === sessionToken) ||
+      (apiBase === currentApiBase() && (await loadSessionToken()) === sessionToken);
+    return owned && !(await pendingSessionTokens(apiBase)).has(sessionToken);
+  };
+  const register = async (sessionToken: string, userId?: string) => {
+    const requestContext = {
+      apiBase,
+      headers: {
+        authorization: `Bearer ${sessionToken}`,
+        ...(userId ? { "x-rakazo-user-id": userId } : {}),
+      },
+    };
+    if (!(await stillSignedIn(sessionToken))) return;
+    const nativeSession = await resumeLiveNotifications(
+      apiBase,
+      sessionToken,
+      selectedSpaceId() ?? "",
+    );
+    if (generation !== currentSessionGeneration() || apiBase !== currentApiBase()) return;
+    if (!(await stillSignedIn(sessionToken))) return;
+    const supportsSender =
+      Platform.OS === "android" &&
+      requireOptionalNativeModule<{ supportsSenderAvatars?: boolean }>("RakazoNotifications")
+        ?.supportsSenderAvatars;
+    try {
+      await rpc(
+        "notifications/registerPush",
+        {
+          token,
+          ...(Platform.OS === "android" && nativeSession && supportsSender
+            ? { presentation: "android_sender" as const }
+            : {}),
+        },
+        { requestContext },
+      );
+    } finally {
+      // A register response can arrive after sign-out's unregister. Remove only
+      // this login's late association, retaining its queued session revocation.
+      if (!(await stillSignedIn(sessionToken)))
+        await bestEffort(
+          "unregister late push association",
+          rpc("notifications/unregisterPush", undefined, { requestContext }),
+        );
+    }
+  };
+  await register(
+    selectedToken,
+    accounts.find((account) => account.token === selectedToken)?.userId,
+  );
+  if (generation === currentSessionGeneration() && apiBase === currentApiBase())
+    await registerCallPushToken({ expoToken: token });
 }
 
 let callTokens: { expoToken?: string; voipToken?: string } = {};

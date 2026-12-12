@@ -11,7 +11,7 @@ import NotificationOpen from "../../app/notification-open";
 import SignIn from "../../app/sign-in";
 import { rpc } from "../api/api";
 import type * as Endpoint from "../api/endpoint";
-import { loadSessionToken } from "../api/session";
+import { settledSessionToken } from "../api/session";
 import type { NativeActionButtonProps } from "../native/native-controls";
 import { promptNotificationSignIn } from "../notifications/open-notification";
 import { confirmUnsentSendLoss } from "../thread/send/unsent-send-warning";
@@ -27,7 +27,7 @@ import {
   signInWithCode,
   signUp,
 } from "./api-auth";
-import { passkeysAvailable, signInWithPasskey } from "./passkey";
+import { passkeySignInAvailable, signInWithPasskey } from "./passkey";
 import { continueWithSso } from "./sso";
 
 const route = vi.hoisted(() => ({
@@ -203,8 +203,8 @@ vi.mock("../api/endpoint", async (importOriginal) => ({
   usesCustomApiBase: () => false,
 }));
 vi.mock("../api/session", () => ({
-  loadSessionToken: vi.fn().mockResolvedValue(null),
-  currentSessionGeneration: () => 0,
+  currentSessionGeneration: () => 1,
+  settledSessionToken: vi.fn().mockResolvedValue(null),
 }));
 vi.mock("./api-auth", () => ({
   passwordResetCapabilities: vi.fn(),
@@ -214,9 +214,16 @@ vi.mock("./api-auth", () => ({
   signInWithCode: vi.fn(),
   signUp: vi.fn(),
 }));
+vi.mock("../api/api-server", () => ({ switchAccount: vi.fn() }));
+vi.mock("../api/server-headers", () => ({ serverHeaders: () => ({}) }));
+const noParkedAccounts: never[] = [];
+vi.mock("../api/server-sessions", () => ({
+  parkedAccounts: () => noParkedAccounts,
+  subscribeParkedAccounts: () => () => undefined,
+}));
 vi.mock("../composer/incoming-share", () => ({ hasIncomingShare: () => route.waiting }));
 vi.mock("./sso", () => ({ continueWithSso: vi.fn() }));
-vi.mock("./passkey", () => ({ passkeysAvailable: vi.fn(), signInWithPasskey: vi.fn() }));
+vi.mock("./passkey", () => ({ passkeySignInAvailable: vi.fn(), signInWithPasskey: vi.fn() }));
 vi.mock("../thread/send/unsent-send-warning", () => ({ confirmUnsentSendLoss: vi.fn() }));
 vi.mock("../api/user-error", () => ({ credentialIssueText: vi.fn(), errorText: vi.fn() }));
 
@@ -234,14 +241,14 @@ beforeEach(() => {
   route.addAccount = undefined;
   route.notificationTarget = undefined;
   route.target = undefined;
-  vi.mocked(loadSessionToken).mockResolvedValue("");
+  vi.mocked(settledSessionToken).mockResolvedValue("");
   route.mode = "in";
   route.waiting = false;
   server.base = "https://example.invalid";
   vi.clearAllMocks();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.mocked(passwordResetCapabilities).mockResolvedValue(capabilities);
-  vi.mocked(passkeysAvailable).mockReset().mockResolvedValue(false);
+  vi.mocked(passkeySignInAvailable).mockReset().mockResolvedValue(false);
   vi.mocked(signInWithPasskey).mockReset();
   // No waiting messages: every ordinary sign-in goes through without a prompt.
   vi.mocked(confirmUnsentSendLoss).mockResolvedValue(true);
@@ -579,11 +586,11 @@ it("offers a secondary passkey sign-in only in sign-in mode on a supported serve
     ...capabilities,
     passkeyRpId: "example.invalid",
   });
-  vi.mocked(passkeysAvailable).mockResolvedValue(true);
+  vi.mocked(passkeySignInAvailable).mockResolvedValue(true);
   vi.mocked(signInWithPasskey).mockResolvedValue(false);
   await render();
   const passkey = buttonNamed("Sign in with passkey")!;
-  expect(passkeysAvailable).toHaveBeenLastCalledWith(
+  expect(passkeySignInAvailable).toHaveBeenLastCalledWith(
     expect.objectContaining({ passkeyRpId: "example.invalid" }),
   );
   expect(passkey.dataset.prominence).toBe("secondary");
@@ -602,7 +609,7 @@ it.each(["in", "up"])("offers passkey sign-in in the provider chooser in %s mode
     sso: exampleSso,
     passkeyRpId: "example.invalid",
   });
-  vi.mocked(passkeysAvailable).mockResolvedValue(true);
+  vi.mocked(passkeySignInAvailable).mockResolvedValue(true);
   vi.mocked(signInWithPasskey).mockResolvedValue(false);
   await render();
   expectBefore(button("Continue with email")!, button("Continue with passkey")!);
@@ -620,7 +627,7 @@ it("asks the signup survey after an external sign-in creates the account", async
     ...capabilities,
     passkeyRpId: "example.invalid",
   });
-  vi.mocked(passkeysAvailable).mockResolvedValue(true);
+  vi.mocked(passkeySignInAvailable).mockResolvedValue(true);
   vi.mocked(signInWithPasskey).mockResolvedValue(true);
   vi.mocked(rpc).mockResolvedValue({ needsSignupSurvey: true } as never);
   await render();
@@ -710,14 +717,14 @@ it("returns to the pending share after SSO", async () => {
 
 it("returns an existing session to the pending share", async () => {
   route.waiting = true;
-  vi.mocked(loadSessionToken).mockResolvedValue("fake-session");
+  vi.mocked(settledSessionToken).mockResolvedValueOnce("fake-session");
   await render();
   expect(route.redirect).toHaveBeenCalledWith("/share");
 });
 
 it("shows the existing sign-in form when adding an account without signing out the current login", async () => {
   route.addAccount = "1";
-  vi.mocked(loadSessionToken).mockResolvedValue("family-session");
+  vi.mocked(settledSessionToken).mockResolvedValue("family-session");
   await render();
   expect(route.redirect).not.toHaveBeenCalled();
   expect(input("Email")).not.toBeNull();
@@ -848,4 +855,32 @@ it("normalizes an attested notification alias before mounting its thread", async
     pathname: "/thread",
     params: { userId: "work", botId: "work-bot", apiBase: server.base },
   });
+});
+
+it("shows Forgot password? when email reset is disabled and explains why", async () => {
+  vi.mocked(passwordResetCapabilities).mockResolvedValue({
+    ...capabilities,
+    passwordReset: false,
+    resetUrl: null,
+  });
+  await render();
+  const forgot = button("Forgot password?");
+  expect(forgot).toBeDefined();
+  act(() => forgot!.click());
+  expect(host.textContent).toContain(
+    "Password reset emails aren’t enabled on this server because outgoing email isn’t configured.",
+  );
+  expect(input("Email")).toBeNull();
+  expect(button("Back to sign in")).toBeDefined();
+
+  // Switching to a provider-only server leaves forgot mode so its sign-in button is reachable.
+  vi.mocked(passwordResetCapabilities).mockResolvedValue({
+    passwordAuth: false,
+    passwordReset: false,
+    resetUrl: null,
+    sso: exampleSso,
+  });
+  server.base = "https://sso-only.invalid";
+  await act(async () => server.refocus());
+  expect(button("Continue with Example")).toBeDefined();
 });

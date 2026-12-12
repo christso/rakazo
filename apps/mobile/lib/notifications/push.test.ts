@@ -148,7 +148,7 @@ describe("push registration on Android", () => {
   });
 });
 
-it("registers one device token independently for every saved signed-in account", async () => {
+it("registers only the selected account when several accounts are signed in", async () => {
   for (const userId of ["family", "work"])
     await rememberSavedAccount(currentApiBase(), {
       userId,
@@ -161,13 +161,21 @@ it("registers one device token independently for every saved signed-in account",
   const registrations = fetch.mock.calls.filter(([url]) =>
     url.endsWith("/rpc/notifications/registerPush"),
   );
-  expect(registrations).toHaveLength(2);
+  expect(registrations).toHaveLength(1);
   expect(
     registrations
       .map(([, init]) => (init as RequestInit).headers)
       .map((headers) => (headers as Record<string, string>).authorization)
       .sort(),
-  ).toEqual(["Bearer family-token", "Bearer work-token"]);
+  ).toEqual(["Bearer family-token"]);
+
+  await restoreSessionToken("work-token");
+  await registerPushToken();
+  const latest = fetch.mock.calls.filter(([url]) =>
+    url.endsWith("/rpc/notifications/registerPush"),
+  );
+  expect(latest).toHaveLength(2);
+  expect(new Headers(latest[1]?.[1]?.headers).get("authorization")).toBe("Bearer work-token");
 });
 
 it("does not register a locally signed-out credential while its revocation retry is failing", async () => {
@@ -341,16 +349,15 @@ it("registers native sender delivery only when the installed Android module supp
 });
 
 it.each([
-  { accountScoped: false, signedOutSecond: false, sender: false },
-  { accountScoped: true, signedOutSecond: false, sender: true },
-  { accountScoped: false, signedOutSecond: true, sender: true },
+  { accountScoped: false, signedOutSecond: false },
+  { accountScoped: true, signedOutSecond: false },
+  { accountScoped: false, signedOutSecond: true },
 ])(
-  "keeps multi-account sender delivery compatible with installed Android builds ($accountScoped, $signedOutSecond)",
-  async ({ accountScoped, signedOutSecond, sender }) => {
+  "registers only the selected account for Android sender delivery ($accountScoped, $signedOutSecond)",
+  async ({ accountScoped, signedOutSecond }) => {
     Platform.OS = "android";
     vi.mocked(Notifications.getPermissionsAsync).mockResolvedValue({ granted: true } as never);
-    // Older released binaries already advertise avatars, but cannot route or clear
-    // sender notifications by owner. Only the new capability makes that safe.
+    // Both generations of the native module can render the selected account's notifications.
     vi.mocked(requireOptionalNativeModule).mockReturnValue({
       supportsSenderAvatars: true,
       ...(accountScoped ? { supportsAccountScopedSenderNotifications: true } : {}),
@@ -372,16 +379,12 @@ it.each([
         credential: new Headers(init?.headers).get("authorization"),
         payload: JSON.parse(String(init?.body)).json,
       }));
-    const active = registrations.find(({ credential }) => credential === "Bearer family-token");
-    expect(active).toBeDefined();
-    if (sender) expect(active?.payload).toHaveProperty("presentation", "android_sender");
-    else expect(active?.payload).not.toHaveProperty("presentation");
-    const other = registrations.find(({ credential }) => credential === "Bearer work-token");
-    if (signedOutSecond) expect(other).toBeUndefined();
-    else {
-      expect(other).toBeDefined();
-      expect(other?.payload).not.toHaveProperty("presentation");
-    }
+    expect(registrations).toEqual([
+      {
+        credential: "Bearer family-token",
+        payload: { token: "ExponentPushToken[fake]", presentation: "android_sender" },
+      },
+    ]);
   },
 );
 

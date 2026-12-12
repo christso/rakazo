@@ -22,6 +22,7 @@ import {
   SandboxDamagedError,
   SandboxFileTooLargeError,
   SandboxRequestRejectedError,
+  SandboxUnavailableError,
   SandboxUnresponsiveError,
   WorkspaceTooLargeError,
 } from "@rakazo/adapter-kit";
@@ -29,15 +30,16 @@ import { COMPUTER_UNRESPONSIVE_ERROR } from "@rakazo/contracts";
 import {
   cancelResponseBody,
   deadlineSignal,
+  errorCode,
   readErrorTextWithin,
   readResponseWithin,
   requestDeadline,
+  withAbort,
 } from "@rakazo/core";
 import { boundedSandboxCommandTimeoutMs } from "@rakazo/core/node/sandbox-command";
 import { resolveSupervisorToken } from "@rakazo/core/node/secrets-guard";
 import { bestEffort, outgoingCorrelationHeaders } from "@rakazo/logging";
 import { shouldSkipPortableWorkspaceFile } from "../../../storage/workspace-save-policy.js";
-import { withAbort } from "../../../web/web-ssrf.js";
 import { ComputerScreenUnavailableError } from "../../screens/computer-screens.js";
 import {
   boundedComputerActions,
@@ -60,6 +62,25 @@ const SANDBOX_ERROR_RESPONSE_TIMEOUT_MS = 1_000;
 
 function unwritableHome() {
   return new SandboxDamagedError({ cause: new Error("the computer cannot write its home folder") });
+}
+// Failures before a connection to the supervisor existed: the request never reached it.
+const UNSENT_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function neverReachedSupervisor(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; current instanceof Error && depth < 3; depth += 1) {
+    const code = errorCode(current);
+    if (typeof code === "string" && UNSENT_CODES.has(code)) return true;
+    current = current.cause;
+  }
+  return false;
 }
 const SANDBOX_SUCCESS_RESPONSE_TIMEOUT_MS = 30_000;
 
@@ -138,6 +159,19 @@ export class SupervisorSandboxProvider implements SandboxProvider {
     return `${this.supervisorUrl.replace(/\/$/, "")}${path}`;
   }
 
+  /**
+   * A request the supervisor never received means it is down or restarting, as it is for a
+   * moment when a release replaces it: an outage that runs wait out, not a failed computer.
+   */
+  private async sendSupervisorRequest(path: string, init: RequestInit): Promise<Response> {
+    try {
+      return await this.request(this.url(path), init);
+    } catch (error) {
+      if (neverReachedSupervisor(error)) throw new SandboxUnavailableError({ cause: error });
+      throw error;
+    }
+  }
+
   private headers(context: AdapterContext, botId?: string) {
     return {
       authorization: `Bearer ${this.supervisorToken}`,
@@ -154,7 +188,7 @@ export class SupervisorSandboxProvider implements SandboxProvider {
     request: { botId: string; homePath: string; timezone?: string; language?: string },
     context: AdapterContext,
   ): Promise<ComputerRef> {
-    const res = await this.request(this.url("/computers"), {
+    const res = await this.sendSupervisorRequest("/computers", {
       method: "POST",
       headers: { ...this.headers(context, request.botId), "content-type": "application/json" },
       body: JSON.stringify({
@@ -191,7 +225,7 @@ export class SupervisorSandboxProvider implements SandboxProvider {
 
   /** A command the computer never finished answering, unless the caller stopped waiting itself. */
   private unansweredCommand(computer: ComputerRef, error: unknown, callerSignal: AbortSignal) {
-    if (callerSignal.aborted) return error;
+    if (callerSignal.aborted || error instanceof SandboxUnavailableError) return error;
     this.stalls += 1;
     this.unresponsive.set(computer.id, this.stalls);
     return new SandboxUnresponsiveError(COMPUTER_UNRESPONSIVE_ERROR, { cause: error });
@@ -238,7 +272,7 @@ export class SupervisorSandboxProvider implements SandboxProvider {
     try {
       home = await this.checkHome(computer, { ...context, signal });
     } catch (error) {
-      if (isSandboxGoneError(error)) throw error;
+      if (isSandboxGoneError(error) || error instanceof SandboxUnavailableError) throw error;
       throw new SandboxDamagedError({ cause: error });
     }
     if (!home.writable) throw unwritableHome();
@@ -273,7 +307,7 @@ export class SupervisorSandboxProvider implements SandboxProvider {
     const timeoutMs = boundedSandboxCommandTimeoutMs(request.timeoutMs);
     // The supervisor enforces timeoutMs; this only ends a command it never answers for.
     const streamSignal = deadlineSignal(timeoutMs + 15_000, context.signal);
-    const res = await this.request(this.url(`/computers/${computer.id}/exec`), {
+    const res = await this.sendSupervisorRequest(`/computers/${computer.id}/exec`, {
       method: "POST",
       headers: { ...this.headers(context, computer.botId), "content-type": "application/json" },
       body: JSON.stringify({

@@ -5,7 +5,7 @@ export const computerProviderRegistry: readonly SettingsComputerProvider[] = [
   {
     id: "desktop",
     displayName: "Test desktop",
-    capabilities: { perAccount: true },
+    capabilities: { perAccount: true, signIn: false },
     fields: [
       { key: "desktopId", label: "Desktop ID", kind: "text", required: true },
       { key: "endUserId", label: "End user ID", kind: "text", required: true },
@@ -34,21 +34,42 @@ export const computerProviderRegistry: readonly SettingsComputerProvider[] = [
       // Core tests inject provider creation; this descriptor only validates saved settings.
       return {};
     },
+    signedInOptions: (accessToken) => ({ accessToken }),
   },
   {
     id: "test-cloud",
     displayName: "Test cloud",
-    capabilities: { perAccount: false },
+    capabilities: { perAccount: false, signIn: false },
     fields: [{ key: "apiKey", label: "API key", kind: "secret", required: true }],
     verify(values) {
       if (!values.apiKey) throw new Error("Missing API key");
       return {};
     },
+    signedInOptions: (accessToken) => ({ accessToken }),
+  },
+  {
+    id: "test-sign-in",
+    displayName: "Test sign-in",
+    capabilities: { perAccount: true, signIn: false },
+    fields: [{ key: "apiKey", label: "API key", kind: "secret", required: true }],
+    signIn: {
+      authorizeUrl: "https://sign-in.example.com/authorize",
+      tokenUrl: "https://sign-in.example.com/token",
+      revokeUrl: "https://sign-in.example.com/revoke",
+      scopes: ["computers"],
+      clientId: "boatOAuthClientId",
+      credential: "boatApiKey",
+    },
+    verify(values) {
+      if (!values.apiKey) throw new Error("Missing API key");
+      return {};
+    },
+    signedInOptions: (accessToken) => ({ accessToken }),
   },
   {
     id: "test-runtime",
     displayName: "Test runtime",
-    capabilities: { perAccount: false, spaceOnly: true },
+    capabilities: { perAccount: false, signIn: false, spaceOnly: true },
     fields: [
       {
         key: "apiUrl",
@@ -72,6 +93,7 @@ export const computerProviderRegistry: readonly SettingsComputerProvider[] = [
       }
       return {};
     },
+    signedInOptions: () => ({}),
     async verifyEndpoint(value, signal, resolveHostname) {
       await pinRuntimeEndpoint(value, { signal, resolveHostname });
     },
@@ -82,13 +104,19 @@ export function computerProviderDescriptor(id: string) {
   if (!descriptor) throw new Error("Unknown computer provider");
   return descriptor;
 }
-export function computerProviderDescriptors(perAccount = false) {
+export function computerProviderDescriptors(
+  perAccount = false,
+  signIn: (id: string) => boolean = () => false,
+) {
   return computerProviderRegistry
     .filter((entry) => !perAccount || entry.capabilities.perAccount)
     .map(({ id, displayName, capabilities, fields }) => ({
       id,
       displayName,
-      capabilities,
+      capabilities: {
+        ...capabilities,
+        signIn: perAccount && capabilities.perAccount && signIn(id),
+      },
       fields,
     }));
 }
